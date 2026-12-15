@@ -1,0 +1,6 @@
+{
+  "name": "JVMPrep",
+  "description": "Concept-wise Java backend interview preparation platform featuring 100 questions across every core backend concept plus 100 Java coding challenges.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

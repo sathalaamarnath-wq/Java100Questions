@@ -1,0 +1,175 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidItemId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 32 && id.matches('^[a-z0-9\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // --- Validation Blueprints (Synchronized with firebase-blueprint.json) ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'targetRole', 'dailyGoal', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'targetRole', 'dailyGoal', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 100
+        && data.targetRole is string
+        && data.targetRole.size() >= 1
+        && data.targetRole.size() <= 40
+        && data.targetRole in ['Junior Java Dev', 'Mid-Level Backend', 'Senior Java Engineer', 'Staff / Architect']
+        && data.dailyGoal is int
+        && data.dailyGoal >= 1
+        && data.dailyGoal <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProgressItem(data, userId, itemId) {
+      return data.keys().hasAll(['userId', 'itemId', 'kind', 'conceptId', 'status', 'bookmarked', 'notes', 'userCode', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'itemId', 'kind', 'conceptId', 'status', 'bookmarked', 'notes', 'userCode', 'createdAt', 'updatedAt'])
+        && data.userId is string
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.itemId is string
+        && data.itemId == itemId
+        && isValidItemId(data.itemId)
+        && data.kind is string
+        && data.kind.size() >= 1
+        && data.kind.size() <= 16
+        && data.kind in ['concept', 'coding']
+        && data.conceptId is string
+        && data.conceptId.size() >= 2
+        && data.conceptId.size() <= 40
+        && data.conceptId.matches('^[a-z0-9\\-]+$')
+        && data.status is string
+        && data.status.size() >= 1
+        && data.status.size() <= 16
+        && data.status in ['unseen', 'review', 'mastered']
+        && data.bookmarked is bool
+        && data.notes is string
+        && data.notes.size() <= 4000
+        && data.userCode is string
+        && data.userCode.size() <= 8000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /users/{userId} ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['targetRole', 'dailyGoal', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'targetRole', 'dailyGoal', 'updatedAt'])
+        );
+
+      allow delete: if isVerified() && isValidId(userId) && isOwner(userId);
+
+      // --- Subcollection: /users/{userId}/progress/{itemId} ---
+      match /progress/{itemId} {
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isValidItemId(itemId)
+          && isOwner(userId)
+          && parentUserExists(userId);
+
+        allow list: if isSignedIn()
+          && isValidId(userId)
+          && isOwner(userId)
+          && resource.data.userId == request.auth.uid
+          && parentUserExists(userId);
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidItemId(itemId)
+          && isOwner(userId)
+          && isValidProgressItem(incoming(), userId, itemId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidItemId(itemId)
+          && isOwner(userId)
+          && isValidProgressItem(incoming(), userId, itemId)
+          && incoming().userId == existing().userId
+          && incoming().itemId == existing().itemId
+          && incoming().kind == existing().kind
+          && incoming().conceptId == existing().conceptId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['bookmarked', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['userCode', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'bookmarked', 'notes', 'userCode', 'updatedAt'])
+          )
+          && parentUserExists(userId);
+
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidItemId(itemId)
+          && isOwner(userId)
+          && parentUserExists(userId);
+      }
+    }
+  }
+}
